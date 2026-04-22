@@ -78,7 +78,7 @@ static bool check_visited_dir(const DIR* dp) {
  * @param path  Start node to be scanned (also used as work area)
  * @param func
  */
-static void scan_files(char* path, filinfo_callback_t func) {
+static void scan_files(char* path, size_t pathlen, filinfo_callback_t func) {
   FRESULT res;
   DIR dir;
 
@@ -94,7 +94,7 @@ static void scan_files(char* path, filinfo_callback_t func) {
     return;
   }
 
-  const int i = strlen(path);
+  const size_t i = strlen(path);
   for (;;) {
     FILINFO fno;
     res = f_readdir(&dir, &fno); /* Read a directory item */
@@ -106,8 +106,8 @@ static void scan_files(char* path, filinfo_callback_t func) {
 
     if (fno.fattrib & AM_DIR) { /* It is a directory */
       if (strcmp(fno.fname, ".") == 0 || strcmp(fno.fname, "..") == 0) continue;
-      sprintf(&path[i], "%s%s", i == 0 ? "" : "/", fno.fname);
-      scan_files(path, func);
+      snprintf(&path[i], pathlen - i,  "%s%s", i == 0 ? "" : "/", fno.fname);
+      scan_files(path, pathlen, func);
       path[i] = 0;
     }
   }
@@ -159,7 +159,7 @@ int interactmode() {
 
   /* provides a list of files */
   buf[0] = 0;
-  scan_files(buf, report);
+  scan_files(buf, sizeof buf, report);
   check_visited_dir(NULL);
   fputs("-eol-\n", stdout);
 
