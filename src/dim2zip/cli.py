@@ -14,14 +14,37 @@ from pathlib import Path
 from .image import FatImage, ImageError
 
 
+def _load(input_path: Path) -> FatImage:
+    try:
+        return FatImage(input_path.read_bytes())
+    except ImageError as exc:
+        raise ImageError(f"{input_path}: {exc}") from exc
+
+
+def _validate(input_path: Path, image: FatImage) -> None:
+    """Check that every entry and file chain can be read."""
+    try:
+        for entry in image.entries():
+            if not entry.is_dir:
+                for _ in image.read_file(entry):
+                    pass
+    except ImageError as exc:
+        raise ImageError(f"{input_path}: {exc}") from exc
+
+
 def _write_entries(
     archive: zipfile.ZipFile,
     image: FatImage,
     rex: re.Pattern[str] | None,
     prefix: str,
+    source: Path,
 ) -> int:
     file_count = 0
-    for entry in image.entries():
+    try:
+        entries = image.entries()
+    except ImageError as exc:
+        raise ImageError(f"{source}: {exc}") from exc
+    for entry in entries:
         if entry.is_dir:
             if rex is not None:
                 continue  # filtered output keeps only matching files
@@ -40,8 +63,11 @@ def _write_entries(
             mode = 0o100444 if entry.read_only else 0o100644
             info.external_attr = mode << 16
             with archive.open(info, "w") as dest:
-                for chunk in image.read_file(entry):
-                    dest.write(chunk)
+                try:
+                    for chunk in image.read_file(entry):
+                        dest.write(chunk)
+                except ImageError as exc:
+                    raise ImageError(f"{source}: {exc}") from exc
             file_count += 1
     return file_count
 
@@ -78,9 +104,11 @@ def convert(
     rex: re.Pattern[str] | None = None,
 ) -> int:
     """Write one image's files to output_path.  Returns the file count."""
-    image = FatImage(input_path.read_bytes())
+    image = _load(input_path)
     return _write_zip(
-        output_path, force, lambda arc: _write_entries(arc, image, rex, "")
+        output_path,
+        force,
+        lambda arc: _write_entries(arc, image, rex, "", input_path),
     )
 
 
@@ -90,13 +118,31 @@ def convert_onezip(
     *,
     force: bool = False,
     rex: re.Pattern[str] | None = None,
+    skip_errors: bool = False,
 ) -> int:
-    """Combine several images into one ZIP, each under its own folder."""
-    images = [(p, FatImage(p.read_bytes())) for p in input_paths]
+    """Combine several images into one ZIP, each under its own folder.
+
+    With skip_errors, unreadable images are reported on stderr and
+    left out; an error is raised only if no image could be read.
+    """
+    images = []
+    for path in input_paths:
+        try:
+            image = _load(path)
+            if skip_errors:
+                _validate(path, image)
+        except (OSError, ImageError) as exc:
+            if not skip_errors:
+                raise
+            print(f"dim2zip: skipping {exc}", file=sys.stderr)
+            continue
+        images.append((path, image))
+    if not images:
+        raise ImageError("no readable images")
 
     def fill(archive: zipfile.ZipFile) -> int:
         return sum(
-            _write_entries(archive, image, rex, f"{path.stem}/")
+            _write_entries(archive, image, rex, f"{path.stem}/", path)
             for path, image in images
         )
 
@@ -104,8 +150,12 @@ def convert_onezip(
 
 
 def _list(input_path: Path, rex: re.Pattern[str] | None) -> None:
-    image = FatImage(input_path.read_bytes())
-    for entry in image.entries():
+    image = _load(input_path)
+    try:
+        entries = image.entries()
+    except ImageError as exc:
+        raise ImageError(f"{input_path}: {exc}") from exc
+    for entry in entries:
         if rex is not None and rex.search(entry.path) is None:
             continue
         kind = "d" if entry.is_dir else "-"
@@ -148,9 +198,16 @@ def main(argv: list[str] | None = None) -> int:
         help="only include files whose path matches this regular expression",
     )
     parser.add_argument(
+        "--list",
         "--test",
+        dest="list",
         action="store_true",
         help="list the files in each image instead of writing ZIP files",
+    )
+    parser.add_argument(
+        "--skip-errors",
+        action="store_true",
+        help="skip unreadable images with a warning instead of stopping",
     )
     parser.add_argument(
         "-f",
@@ -167,23 +224,38 @@ def main(argv: list[str] | None = None) -> int:
     rex = re.compile(args.rex, re.IGNORECASE) if args.rex else None
 
     try:
-        if args.test:
-            for input_path in args.input:
-                _list(input_path, rex)
-        elif args.onezip is not None:
+        if args.onezip is not None and not args.list:
             count = convert_onezip(
-                args.input, args.onezip, force=args.force, rex=rex
+                args.input,
+                args.onezip,
+                force=args.force,
+                rex=rex,
+                skip_errors=args.skip_errors,
             )
             print(f"{args.onezip}: {count} file(s)")
-        else:
-            for input_path in args.input:
-                output = args.output or Path(input_path.name).with_suffix(
-                    ".zip"
-                )
-                count = convert(
-                    input_path, output, force=args.force, rex=rex
-                )
-                print(f"{output}: {count} file(s)")
+            return 0
+        succeeded = 0
+        for input_path in args.input:
+            try:
+                if args.list:
+                    _list(input_path, rex)
+                else:
+                    output = args.output or Path(
+                        input_path.name
+                    ).with_suffix(".zip")
+                    count = convert(
+                        input_path, output, force=args.force, rex=rex
+                    )
+                    print(f"{output}: {count} file(s)")
+            except (OSError, ImageError) as exc:
+                if not args.skip_errors:
+                    raise
+                print(f"dim2zip: skipping {exc}", file=sys.stderr)
+                continue
+            succeeded += 1
+        if succeeded == 0:
+            print("dim2zip: no readable images", file=sys.stderr)
+            return 1
     except (OSError, ImageError) as exc:
         print(f"dim2zip: {exc}", file=sys.stderr)
         return 1

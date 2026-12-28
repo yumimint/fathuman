@@ -33,7 +33,10 @@ Options:
   folder named after the image
 - `--rex PATTERN` — only include files whose path matches the
   regular expression
-- `--test` — list the files in each image instead of writing ZIPs
+- `--list` — list the files in each image instead of writing ZIPs
+  (`--test` is kept as an alias)
+- `--skip-errors` — skip unreadable images with a warning instead of
+  stopping; errors always name the image that failed
 
 The Python version is a rewrite of the original C implementation
 (`main.c` plus the elm-chan FatFS library), which is still in the

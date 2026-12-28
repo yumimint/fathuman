@@ -5,7 +5,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from dim2zip.cli import convert, convert_onezip
+from dim2zip.cli import convert, convert_onezip, main
 from dim2zip.image import FatImage, ImageError
 
 DOS_DATE = ((2020 - 1980) << 9) | (1 << 5) | 2  # 2020-01-02
@@ -258,6 +258,47 @@ class Dim2ZipTest(unittest.TestCase):
             self.assertEqual(count, 10)
             self.assertIn("disk1/HELLO.TXT", names)
             self.assertIn("disk2/DIR1/INNER.TXT", names)
+
+    def test_error_names_the_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "broken.dim"
+            src.write_bytes(b"\x00" * 4096)
+            with self.assertRaises(ImageError) as ctx:
+                convert(src, Path(tmp) / "out.zip")
+            self.assertIn("broken.dim", str(ctx.exception))
+
+    def test_onezip_skip_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.dim"
+            good.write_bytes(dim_wrap(standard_image()))
+            bad = Path(tmp) / "bad.dim"
+            bad.write_bytes(b"\x00" * 4096)
+            out = Path(tmp) / "all.zip"
+            with self.assertRaises(ImageError):
+                convert_onezip([good, bad], out)
+            count = convert_onezip([good, bad], out, skip_errors=True)
+            self.assertEqual(count, 5)
+            self.assertIn("good/HELLO.TXT", zipfile.ZipFile(out).namelist())
+            with self.assertRaises(ImageError):
+                convert_onezip(
+                    [bad], Path(tmp) / "none.zip", skip_errors=True
+                )
+
+    def test_main_list_and_skip_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.dim"
+            good.write_bytes(dim_wrap(standard_image()))
+            bad = Path(tmp) / "bad.dim"
+            bad.write_bytes(b"\x00" * 4096)
+            self.assertEqual(main(["--list", str(good)]), 0)
+            self.assertEqual(main(["--test", str(good)]), 0)
+            self.assertEqual(main(["--list", str(bad), str(good)]), 1)
+            self.assertEqual(
+                main(["--list", "--skip-errors", str(bad), str(good)]), 0
+            )
+            self.assertEqual(
+                main(["--list", "--skip-errors", str(bad)]), 1
+            )
 
     def test_invalid_image(self):
         with self.assertRaises(ImageError):
