@@ -20,8 +20,8 @@ with cyclic directory links or directory entries shifted by two
 bytes. Disks in custom non-FAT formats (many game data disks)
 cannot be converted.
 
-Usage (Python / uv)
--------------------
+Usage
+-----
 
 ```
 uv run dim2zip <image.dim> [<image2.dim> ...]
@@ -47,33 +47,10 @@ Options:
   images, each is reported as `OK`/`NG` with a summary at the end
   (exit code 1 if any fail). Add `-q` to only report failures
 
-The Python version is a rewrite of the original C implementation
-(`main.c` plus the elm-chan FatFS library), which is still in the
-repository for reference until the Python version is verified on
-real images.
-
-Legacy C version
-----------------
-
-The C version can list and extract files from XDF and DIM images:
-
-```
-Usage: ./fathuman <action> <file> [<arguments>]
-Actions:
-        list     - List all the files (recursively)
-        copyout - extract one file, specify as third argument
-```
-
-### Using in Midnight Commander (mc)
-
-Add the executable (or create a link) in /usr/lib/mc/extfs.d/.
-Add the following line to /etc/mc/mc.ext or ~/.config/mc/mc.ext
-```
-  regex/\.(xdf|dim|XDF|DIM)$
-  	Open=%cd %p/fathuman://
-```
-
-Restart mc and you should now be able to just tap enter on dim and xdf files to view their content.
+This is a Python rewrite of the original C implementation
+(fathuman, using the elm-chan FatFS library), verified against
+several thousand real disk images. The C version remains in the
+git history.
 
 Licensing
 ---------
