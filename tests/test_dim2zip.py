@@ -373,6 +373,40 @@ class Dim2ZipTest(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(archive.namelist(), ["GOOD.TXT"])
 
+    def test_check_mode(self):
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "good.dim").write_bytes(dim_wrap(standard_image()))
+            sub = root / "sub"
+            sub.mkdir()
+            (sub / "good.xdf").write_bytes(standard_image())
+            (sub / "bad.dim").write_bytes(b"\x00" * 4096)
+            (sub / "ignore.txt").write_bytes(b"not an image")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                result = main(["--check", tmp])
+            self.assertEqual(result, 1)
+            text = out.getvalue()
+            self.assertIn("OK", text)
+            self.assertIn("bad.dim", text)
+            self.assertIn("checked 3 image(s): 2 ok, 1 failed", text)
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                result = main(["--check", "-q", tmp])
+            self.assertEqual(result, 1)
+            self.assertNotIn("OK", out.getvalue())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                result = main(["--check", str(root / "good.dim")])
+            self.assertEqual(result, 0)
+            self.assertIn("checked 1 image(s): 1 ok, 0 failed", out.getvalue())
+
     def test_invalid_image(self):
         with self.assertRaises(ImageError):
             FatImage(b"\x00" * 4096)

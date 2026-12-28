@@ -40,6 +40,10 @@ Options:
   (`--test` is kept as an alias)
 - `--skip-errors` — skip unreadable images with a warning instead of
   stopping; errors always name the image that failed
+- `--check` — verify that images can be read fully, without writing
+  ZIPs; directories are searched recursively for `.dim`/`.xdf`
+  images, each is reported as `OK`/`NG` with a summary at the end
+  (exit code 1 if any fail). Add `-q` to only report failures
 
 The Python version is a rewrite of the original C implementation
 (`main.c` plus the elm-chan FatFS library), which is still in the
