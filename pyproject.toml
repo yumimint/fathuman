@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dim2zip"
+version = "0.1.0"
+description = "Convert Human68k (X68000) DIM/XDF disk images to ZIP archives"
+readme = "README.md"
+license = "GPL-2.0-only"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+dim2zip = "dim2zip.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dim2zip"]

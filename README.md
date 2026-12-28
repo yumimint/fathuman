@@ -1,5 +1,5 @@
-fathuman
-========
+dim2zip / fathuman
+==================
 
 ![Project status](https://img.shields.io/badge/Project%20status-Beta-blue.svg)
 
@@ -8,12 +8,42 @@ About
 
 A tool for handling Human68k (Sharp X68000) FAT12/FAT16 disk images.
 
-For now, it can be used for listing and extracting files from XDF and DIM images. These are the most common, and other formats can be supported if requested. I can also add support for creating and altering images, if anyone requests it.
+The main tool is **dim2zip**, a dependency-free Python program that
+converts a DIM (or XDF) disk image into a ZIP archive. It preserves
+the directory structure (including empty directories), converts
+Shift_JIS file names to UTF-8 — including TwentyOne 18.3-character
+names — and keeps file timestamps. Deleted files are skipped;
+hidden and system files are included.
 
-It uses the [elm-chan FatFS library](http://elm-chan.org/fsw/ff/00index_e.html) for reading the FAT filesystem, with small modifications.
+Usage (Python / uv)
+-------------------
 
-Command-line usage
-------------------
+```
+uv run dim2zip <image.dim> [<image2.dim> ...]
+```
+
+Each image becomes a ZIP file in the current directory, named after
+the image. An existing output file is not overwritten unless
+`--force` is given. XDF images (no DIM header) are accepted as well.
+
+Options:
+
+- `-o OUTPUT` — output ZIP file (single input only)
+- `--onezip DEST` — combine all inputs into one ZIP, each under a
+  folder named after the image
+- `--rex PATTERN` — only include files whose path matches the
+  regular expression
+- `--test` — list the files in each image instead of writing ZIPs
+
+The Python version is a rewrite of the original C implementation
+(`main.c` plus the elm-chan FatFS library), which is still in the
+repository for reference until the Python version is verified on
+real images.
+
+Legacy C version
+----------------
+
+The C version can list and extract files from XDF and DIM images:
 
 ```
 Usage: ./fathuman <action> <file> [<arguments>]
@@ -22,8 +52,7 @@ Actions:
         copyout - extract one file, specify as third argument
 ```
 
-Using in Midnight Commander (mc)
---------------------------------
+### Using in Midnight Commander (mc)
 
 Add the executable (or create a link) in /usr/lib/mc/extfs.d/.
 Add the following line to /etc/mc/mc.ext or ~/.config/mc/mc.ext
@@ -33,7 +62,6 @@ Add the following line to /etc/mc/mc.ext or ~/.config/mc/mc.ext
 ```
 
 Restart mc and you should now be able to just tap enter on dim and xdf files to view their content.
-
 
 Licensing
 ---------
