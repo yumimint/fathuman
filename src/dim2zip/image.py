@@ -167,21 +167,34 @@ def _validate_bpb(bpb: _Bpb) -> _Bpb:
     return bpb
 
 
-def _parse_bpb(payload: bytes) -> _Bpb:
-    """Parse a DOS-style little-endian BPB at offset 11."""
+def _parse_bpb(payload: bytes, base: int = 11) -> _Bpb:
+    """Parse a DOS-style little-endian BPB starting at `base`."""
     if len(payload) < 512:
         raise ImageError("image is too small to contain a boot sector")
     return _validate_bpb(
         _Bpb(
-            bytes_per_sector=_u16(payload, 11),
-            sectors_per_cluster=payload[13],
-            reserved_sectors=_u16(payload, 14),
-            fat_count=payload[16],
-            root_entry_count=_u16(payload, 17),
-            total_sectors=_u16(payload, 19) or _u32(payload, 32),
-            fat_size_sectors=_u16(payload, 22),
+            bytes_per_sector=_u16(payload, base),
+            sectors_per_cluster=payload[base + 2],
+            reserved_sectors=_u16(payload, base + 3),
+            fat_count=payload[base + 5],
+            root_entry_count=_u16(payload, base + 6),
+            total_sectors=_u16(payload, base + 8)
+            or (_u32(payload, 32) if base == 11 else 0),
+            fat_size_sectors=_u16(payload, base + 11),
         )
     )
+
+
+def _parse_2hde_bpb(payload: bytes) -> _Bpb:
+    """Parse the 2HDE BPB: DOS-style, but shifted one byte later.
+
+    The 2HDE format (1440 sectors of 1024 bytes, used by some
+    1.44 MB X68000 disks) identifies itself with "2HDE" in the OEM
+    field and puts the BPB at offset 12 instead of 11.
+    """
+    if len(payload) < 512 or payload[2:6] != b"2HDE":
+        raise ImageError("no valid FAT12/FAT16 BPB in the boot sector")
+    return _parse_bpb(payload, base=12)
 
 
 def _parse_human68k_bpb(payload: bytes) -> _Bpb:
@@ -242,7 +255,7 @@ class FatImage:
             raise ImageError("image is truncated inside the FAT")
 
     def _detect_bpb(self) -> _Bpb:
-        for parse in (_parse_bpb, _parse_human68k_bpb):
+        for parse in (_parse_bpb, _parse_2hde_bpb, _parse_human68k_bpb):
             try:
                 return parse(self._payload)
             except ImageError:
@@ -259,8 +272,10 @@ class FatImage:
     def _looks_like_standard(self, bpb: _Bpb) -> bool:
         if len(self._payload) < bpb.data_offset:
             return False
-        # First FAT entry holds the media byte (0xFE for X68000 2HD).
-        if self._payload[bpb.fat_offset] not in (0xFE, 0xFF, 0xF0):
+        # The FAT starts with the media byte (0xFE for X68000 2HD)
+        # followed by 0xFF bytes for the reserved entries.
+        fat_head = self._payload[bpb.fat_offset : bpb.fat_offset + 3]
+        if fat_head not in (b"\xfe\xff\xff", b"\xff\xff\xff", b"\xf0\xff\xff"):
             return False
         first = self._payload[bpb.root_dir_offset]
         return first == 0x00 or first >= 0x20
@@ -312,14 +327,42 @@ class FatImage:
             return
         if entry._start_cluster < 2:
             raise ImageError(f"{entry.path}: nonzero size but no cluster")
-        for cluster in self._cluster_chain(entry._start_cluster):
-            if remaining <= 0:
-                return
+        end_of_chain = 0xFF8 if self._bpb.fat_bits == 12 else 0xFFF8
+        seen: set[int] = set()
+        cluster = entry._start_cluster
+        contiguous = False
+        while remaining > 0:
+            if cluster < 2 or cluster >= self._bpb.cluster_count + 2:
+                raise ImageError(f"invalid cluster number {cluster}")
+            if cluster in seen:
+                raise ImageError(f"{entry.path}: cluster chain loops")
+            if contiguous and self._next_cluster(cluster) != 0:
+                raise ImageError(f"{entry.path}: cluster chain is too short")
+            seen.add(cluster)
             chunk = self._read_cluster(cluster)[:remaining]
             remaining -= len(chunk)
             yield chunk
-        if remaining > 0:
-            raise ImageError(f"{entry.path}: cluster chain is too short")
+            if remaining <= 0:
+                return
+            if contiguous:
+                cluster += 1
+                continue
+            nxt = self._next_cluster(cluster)
+            if nxt >= end_of_chain or nxt < 2:
+                # The chain ends before the file does.  Some disks
+                # free the tail clusters in the FAT while the data
+                # is still there contiguously; follow into free
+                # clusters only, and give up if one is allocated.
+                nxt = cluster + 1
+                if (
+                    nxt >= self._bpb.cluster_count + 2
+                    or self._next_cluster(nxt) != 0
+                ):
+                    raise ImageError(
+                        f"{entry.path}: cluster chain is too short"
+                    )
+                contiguous = True
+            cluster = nxt
 
     # -- directory handling ------------------------------------------------
 
@@ -399,6 +442,10 @@ class FatImage:
         self, raw: bytes, is_dir: bool, start_cluster: int, size: int
     ) -> bool:
         name_bytes = raw[0:11]
+        if name_bytes[0:8] == b"        ":
+            # Blank-name placeholder entries reserve cluster space
+            # on dual-format (PC-98/X68000) disks; not real files.
+            return False
         if any(b < 0x20 or b == 0x7F for b in name_bytes[1:]):
             return False
         if name_bytes[0] < 0x20 and name_bytes[0] != 0x05:

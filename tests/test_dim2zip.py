@@ -407,6 +407,78 @@ class Dim2ZipTest(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertIn("checked 1 image(s): 1 ok, 0 failed", out.getvalue())
 
+    def test_2hde_bpb(self):
+        # DOS-style BPB shifted one byte later, "2HDE" OEM field.
+        b = ImageBuilder(fat_count=2, total_sectors=1440, fat_size=3)
+        data = b"2hde data"
+        cluster = b.alloc(data)
+        b.root = [dir_entry(b"FILE", b"TXT", cluster=cluster, size=len(data))]
+        image = bytearray(b.build())
+        image[0:12] = b"` 2HDE v1.1\0"
+        struct.pack_into("<H", image, 12, 1024)
+        image[14] = 1
+        struct.pack_into("<H", image, 15, 1)
+        image[17] = 2
+        struct.pack_into("<H", image, 18, 192)
+        struct.pack_into("<H", image, 20, 1440)
+        image[22] = 0x03
+        struct.pack_into("<H", image, 23, 3)
+        count, archive = self.convert_to_zip(dim_wrap(bytes(image)))
+        self.assertEqual(count, 1)
+        self.assertEqual(archive.read("FILE.TXT"), data)
+
+    def test_blank_name_entries_skipped(self):
+        b = ImageBuilder()
+        data = b"real"
+        cluster = b.alloc(data)
+        blank = dir_entry(b"", attr=0x22, cluster=cluster, size=32768)
+        b.root = [
+            blank,
+            dir_entry(b"REAL", b"TXT", cluster=cluster, size=len(data)),
+        ]
+        count, archive = self.convert_to_zip(dim_wrap(b.build()))
+        self.assertEqual(count, 1)
+        self.assertEqual(archive.namelist(), ["REAL.TXT"])
+
+    def _set_fat12(self, image: bytearray, cluster: int, value: int) -> None:
+        offset = 1024 + cluster * 3 // 2
+        current = struct.unpack_from("<H", image, offset)[0]
+        if cluster & 1:
+            current = (current & 0x000F) | (value << 4)
+        else:
+            current = (current & 0xF000) | value
+        struct.pack_into("<H", image, offset, current)
+
+    def test_chain_not_followed_beyond_size(self):
+        b = ImageBuilder()
+        data = b"x" * 100
+        cluster = b.alloc(data)
+        b.root = [dir_entry(b"FILE", b"TXT", cluster=cluster, size=len(data))]
+        image = bytearray(b.build())
+        self._set_fat12(image, cluster, 0)  # free, but data is there
+        count, archive = self.convert_to_zip(dim_wrap(bytes(image)))
+        self.assertEqual(archive.read("FILE.TXT"), data)
+
+    def test_short_chain_contiguous_rescue(self):
+        b = ImageBuilder()
+        data = bytes(range(256)) * 12  # 3072 bytes, 3 clusters
+        cluster = b.alloc(data)
+        b.root = [dir_entry(b"FILE", b"TXT", cluster=cluster, size=len(data))]
+        image = bytearray(b.build())
+        # Chain ends after the first cluster; the rest is free.
+        self._set_fat12(image, cluster, 0xFFF)
+        self._set_fat12(image, cluster + 1, 0)
+        self._set_fat12(image, cluster + 2, 0)
+        count, archive = self.convert_to_zip(dim_wrap(bytes(image)))
+        self.assertEqual(archive.read("FILE.TXT"), data)
+        # But not into clusters allocated to something else.
+        self._set_fat12(image, cluster + 1, 0xFFF)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.dim"
+            src.write_bytes(dim_wrap(bytes(image)))
+            with self.assertRaises(ImageError):
+                convert(src, Path(tmp) / "out.zip")
+
     def test_invalid_image(self):
         with self.assertRaises(ImageError):
             FatImage(b"\x00" * 4096)
