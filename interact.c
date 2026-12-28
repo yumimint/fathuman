@@ -16,6 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <fcntl.h>  // _O_BINARY
+#include <io.h>     // _setmode
+#endif
 
 #include "fatfs/ff.h"
 
@@ -24,7 +28,6 @@ extern const char* f_errstr(FRESULT r);
 
 #undef perror
 #define perror(msg) fprintf(stderr, "%s: %s\n", msg, strerror(errno))
-
 
 /**
  *
@@ -89,7 +92,8 @@ static void scan_files(char* path, size_t pathlen, filinfo_callback_t func) {
   }
 
   if (check_visited_dir(&dir)) {
-    fprintf(stderr, "multiple referenced entry %d %d %d [%s]\n", dir.clust, dir.sect, dir.index, path);
+    fprintf(stderr, "multiple referenced entry %d %d %d [%s]\n", dir.clust,
+            dir.sect, dir.index, path);
     f_closedir(&dir);
     return;
   }
@@ -106,7 +110,7 @@ static void scan_files(char* path, size_t pathlen, filinfo_callback_t func) {
 
     if (fno.fattrib & AM_DIR) { /* It is a directory */
       if (strcmp(fno.fname, ".") == 0 || strcmp(fno.fname, "..") == 0) continue;
-      snprintf(&path[i], pathlen - i,  "%s%s", i == 0 ? "" : "/", fno.fname);
+      snprintf(&path[i], pathlen - i, "%s%s", i == 0 ? "" : "/", fno.fname);
       scan_files(path, pathlen, func);
       path[i] = 0;
     }
@@ -156,6 +160,10 @@ static void report(const FILINFO* fno, const char* path) {
 int interactmode() {
   char buf[1024];
   setbuf(stdout, NULL);
+
+#ifdef _WIN32
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
 
   /* provides a list of files */
   buf[0] = 0;

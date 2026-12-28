@@ -3,26 +3,29 @@ import argparse
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
-from typing import Optional, Sequence
 
-fathuman_exe: Optional[str | Path] = None
+fathuman_exe: str | Path | None = None
 entry_rex = re.compile(
-    r"^([-adhlrsvwx]+) +(\d+) (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) (.*[^\/])$"
+    rb"^([-adhlrsvwx]+) +(\d+) (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) (.*[^\/])$"
 )
 
 
-def dim_files(ps: subprocess.Popen, rex: Optional[re.Pattern] = None):
-    for linebytes in iter(ps.stdout.readline, b"-eol-\n"):
-        line = linebytes.decode(encoding="cp932", errors="surrogateescape")
-        line = line.rstrip()
+def dim_files(ps: subprocess.Popen, rex: re.Pattern | None = None):
+    while True:
+        linebytes = ps.stdout.readline()  # ty: ignore[missing-union-attribute]
+        if not linebytes or linebytes == b"-eol-\n":
+            break
+        # line = linebytes.decode(encoding="cp932", errors="surrogateescape")
+        line = linebytes.rstrip()
 
         match = entry_rex.search(line)
         if not match:
             print(f"unmatch: '{line}'", file=sys.stderr)
             continue
-        if line[0] in "dv":  # ignore directory and volume label
+        if line[0] in b"dv":  # ignore directory and volume label
             continue
 
         params = list(match.groups())
@@ -34,33 +37,35 @@ def dim_files(ps: subprocess.Popen, rex: Optional[re.Pattern] = None):
         yield (name, size, attr, y, m, d, hh, mm, ss)
 
 
-def get_contents(dim: Path, rex: Optional[re.Pattern] = None):
+def get_contents(dim: Path, rex: re.Pattern | None = None):
     exe = fathuman_exe or Path(__file__).with_name("fathuman")
-    ps = subprocess.Popen([exe, "interact", dim], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    ps = subprocess.Popen(
+        [exe, "interact", dim], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    )
 
     files = list(dim_files(ps, rex=rex))
 
     for file in files:
         name, size = file[:2]
-        ename = name.encode(encoding="cp932")
+        # ename = name.encode(encoding="cp932")
 
-        ps.stdin.write(ename + b"\n")
-        ps.stdin.flush()
+        ps.stdin.write(name + b"\n")  # ty: ignore[missing-union-attribute]
+        ps.stdin.flush()  # ty: ignore[missing-union-attribute]
 
-        res = ps.stdout.readline()
+        res = ps.stdout.readline()  # ty: ignore[missing-union-attribute]
         if res == b"ok\n":
-            content = ps.stdout.read(size)
+            content = ps.stdout.read(size)  # ty: ignore[missing-union-attribute]
             yield file, content
         else:
             print("recived: ", res.rstrip(), file=sys.stderr)
 
-    stdout, stderr = ps.communicate()
+    _stdout, _stderr = ps.communicate()
 
 
 def dim2zip(
     dim: Path,
-    rex: Optional[re.Pattern] = None,
-    dest=Optional[Path],
+    rex: re.Pattern | None = None,
+    dest: Path | None = None,
 ):
     contents = list(get_contents(dim, rex=rex))
     if not contents:
@@ -68,7 +73,9 @@ def dim2zip(
     zip_path = dest or dim.with_suffix(".zip")
     with ZipFile(str(zip_path), "w", compression=ZIP_DEFLATED) as zf:
         for file, content in contents:
-            zi = ZipInfo(file[0], file[3:])
+            name, time = file[0], file[3:]
+            name = name.decode(encoding="cp932", errors="ignore")
+            zi = ZipInfo(name, time)
             zi.compress_type = zf.compression
             with zf.open(zi, "w") as f:
                 f.write(content)
@@ -77,7 +84,7 @@ def dim2zip(
 def dim2onezip(
     zip_path: Path,
     dims: Sequence[Path],
-    rex: Optional[re.Pattern] = None,
+    rex: re.Pattern | None = None,
 ):
     with ZipFile(str(zip_path), "w", compression=ZIP_DEFLATED) as zf:
         for dim in dims:
@@ -86,7 +93,9 @@ def dim2onezip(
                 continue
             dir = f"{dim.stem}/"
             for file, content in contents:
-                zi = ZipInfo(dir + file[0], file[3:])
+                name, time = file[0], file[3:]
+                name = name.decode(encoding="cp932", errors="ignore")
+                zi = ZipInfo(dir + name, time)
                 zi.compress_type = zf.compression
                 with zf.open(zi, "w") as f:
                     f.write(content)
@@ -111,7 +120,7 @@ def main():
 
     rex = None
     if args.rex:
-        rex = re.compile(args.rex, re.IGNORECASE)
+        rex = re.compile(str(args.rex).encode(encoding="cp932"), re.IGNORECASE)
 
     if args.test:
         for dim in args.dim:
