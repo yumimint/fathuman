@@ -149,21 +149,9 @@ def extract_payload(data: bytes) -> bytes:
     return payload
 
 
-def _parse_bpb(payload: bytes) -> _Bpb:
-    if len(payload) < 512:
-        raise ImageError("image is too small to contain a boot sector")
-    bpb = _Bpb(
-        bytes_per_sector=_u16(payload, 11),
-        sectors_per_cluster=payload[13],
-        reserved_sectors=_u16(payload, 14),
-        fat_count=payload[16],
-        root_entry_count=_u16(payload, 17),
-        total_sectors=_u16(payload, 19) or _u32(payload, 32),
-        fat_size_sectors=_u16(payload, 22),
-    )
-    bps = bpb.bytes_per_sector
+def _validate_bpb(bpb: _Bpb) -> _Bpb:
     valid = (
-        bps in (128, 256, 512, 1024, 2048, 4096)
+        bpb.bytes_per_sector in (128, 256, 512, 1024, 2048, 4096)
         and bpb.sectors_per_cluster > 0
         and (bpb.sectors_per_cluster & (bpb.sectors_per_cluster - 1)) == 0
         and bpb.reserved_sectors >= 1
@@ -177,6 +165,53 @@ def _parse_bpb(payload: bytes) -> _Bpb:
     if not valid:
         raise ImageError("no valid FAT12/FAT16 BPB in the boot sector")
     return bpb
+
+
+def _parse_bpb(payload: bytes) -> _Bpb:
+    """Parse a DOS-style little-endian BPB at offset 11."""
+    if len(payload) < 512:
+        raise ImageError("image is too small to contain a boot sector")
+    return _validate_bpb(
+        _Bpb(
+            bytes_per_sector=_u16(payload, 11),
+            sectors_per_cluster=payload[13],
+            reserved_sectors=_u16(payload, 14),
+            fat_count=payload[16],
+            root_entry_count=_u16(payload, 17),
+            total_sectors=_u16(payload, 19) or _u32(payload, 32),
+            fat_size_sectors=_u16(payload, 22),
+        )
+    )
+
+
+def _parse_human68k_bpb(payload: bytes) -> _Bpb:
+    """Parse the Human68k BPB: big-endian words starting at offset 18.
+
+    Layout (after a 0x60 BRA.S and a 14-byte OEM string):
+    bytes/sector (BE word), sectors/cluster, FAT size in sectors,
+    reserved sectors (BE word), root entries (BE word), total
+    sectors (BE word), media byte, FAT count.  Some formatters swap
+    the FAT size and count bytes; only their product (the FAT area)
+    matters here, because Human68k records a single FAT and the
+    rest of the area is its continuation or reserved space.
+    """
+    if len(payload) < 512 or payload[0] != 0x60:
+        raise ImageError("no valid FAT12/FAT16 BPB in the boot sector")
+    be = lambda offset: struct.unpack_from(">H", payload, offset)[0]
+    fat_area = payload[21] * payload[29]
+    if payload[28] < 0xF0 or fat_area == 0:
+        raise ImageError("no valid FAT12/FAT16 BPB in the boot sector")
+    return _validate_bpb(
+        _Bpb(
+            bytes_per_sector=be(18),
+            sectors_per_cluster=payload[20],
+            reserved_sectors=be(22),
+            fat_count=1,
+            root_entry_count=be(24),
+            total_sectors=be(26),
+            fat_size_sectors=fat_area,
+        )
+    )
 
 
 def _standard_bpb() -> _Bpb:
@@ -196,17 +231,7 @@ class FatImage:
 
     def __init__(self, data: bytes) -> None:
         self._payload = extract_payload(data)
-        try:
-            self._bpb = _parse_bpb(self._payload)
-        except ImageError:
-            # Some Human68k boot sectors carry no usable BPB; the C
-            # version always substituted the standard parameters.
-            # Accept them only if the FAT and root directory look
-            # plausible at the standard locations.
-            bpb = _standard_bpb()
-            if not self._looks_like_standard(bpb):
-                raise
-            self._bpb = bpb
+        self._bpb = self._detect_bpb()
         if self._bpb.data_offset > len(self._payload):
             raise ImageError("image is truncated before the data area")
         fat_end = self._bpb.fat_offset + self._bpb.fat_size_sectors * (
@@ -215,6 +240,21 @@ class FatImage:
         self._fat = self._payload[self._bpb.fat_offset : fat_end]
         if len(self._fat) < self._bpb.fat_size_sectors * self._bpb.bytes_per_sector:
             raise ImageError("image is truncated inside the FAT")
+
+    def _detect_bpb(self) -> _Bpb:
+        for parse in (_parse_bpb, _parse_human68k_bpb):
+            try:
+                return parse(self._payload)
+            except ImageError:
+                continue
+        # Some Human68k boot sectors carry no usable BPB; the C
+        # version always substituted the standard parameters.
+        # Accept them only if the FAT and root directory look
+        # plausible at the standard locations.
+        bpb = _standard_bpb()
+        if self._looks_like_standard(bpb):
+            return bpb
+        raise ImageError("no valid FAT12/FAT16 BPB in the boot sector")
 
     def _looks_like_standard(self, bpb: _Bpb) -> bool:
         if len(self._payload) < bpb.data_offset:
@@ -300,6 +340,7 @@ class FatImage:
         result: list[Entry],
         visited_dirs: set[int],
     ) -> None:
+        dir_data = _unshift_directory(dir_data)
         seen_names: dict[str, int] = {}
         lfn_parts: dict[int, str] = {}
         for offset in range(0, len(dir_data) - 31, 32):
@@ -323,10 +364,16 @@ class FatImage:
                 continue
             name = self._entry_name(raw, lfn_parts)
             lfn_parts.clear()
-            name = self._dedupe(name, seen_names)
-            path = f"{prefix}{name}"
             is_dir = bool(attr & _ATTR_DIRECTORY)
             start_cluster = _u16(raw, 26)
+            size = _u32(raw, 28)
+            if not self._entry_is_plausible(raw, is_dir, start_cluster, size):
+                # Junk entry, e.g. a "directory" whose cluster holds
+                # graphics data instead of entries.  Skip it rather
+                # than failing the whole image.
+                continue
+            name = self._dedupe(name, seen_names)
+            path = f"{prefix}{name}"
             entry = Entry(
                 path=path,
                 is_dir=is_dir,
@@ -338,12 +385,30 @@ class FatImage:
             result.append(entry)
             if is_dir and start_cluster >= 2:
                 if start_cluster in visited_dirs:
-                    raise ImageError(f"{path}: directory cluster loops")
+                    # Cyclic or hard-linked directory (some disks
+                    # build mazes this way): keep the entry, but do
+                    # not descend again.
+                    continue
                 visited_dirs.add(start_cluster)
                 sub = b"".join(
                     self._read_cluster(c) for c in self._cluster_chain(start_cluster)
                 )
                 self._walk(sub, path + "/", result, visited_dirs)
+
+    def _entry_is_plausible(
+        self, raw: bytes, is_dir: bool, start_cluster: int, size: int
+    ) -> bool:
+        name_bytes = raw[0:11]
+        if any(b < 0x20 or b == 0x7F for b in name_bytes[1:]):
+            return False
+        if name_bytes[0] < 0x20 and name_bytes[0] != 0x05:
+            return False
+        cluster_ok = 2 <= start_cluster < self._bpb.cluster_count + 2
+        if is_dir:
+            return start_cluster == 0 or cluster_ok
+        if size > self._bpb.cluster_count * self._bpb.cluster_size:
+            return False
+        return cluster_ok or (size == 0 and start_cluster == 0)
 
     @staticmethod
     def _collect_lfn(raw: bytes, parts: dict[int, str]) -> None:
@@ -387,6 +452,34 @@ class FatImage:
         if dot and stem:
             return f"{stem} ({count + 1}).{ext}"
         return f"{name} ({count + 1})"
+
+
+def _is_dot_entry(raw: bytes, name: bytes) -> bool:
+    return (
+        len(raw) == 32
+        and raw[0:8].rstrip(b" ") == name
+        and raw[8:11] == b"   "
+        and bool(raw[11] & _ATTR_DIRECTORY)
+    )
+
+
+def _unshift_directory(dir_data: bytes) -> bytes:
+    """Recover directories whose entries are shifted by two bytes.
+
+    Some disks (seen on Carrot Party Disk Magazine 18) store a
+    directory's entries starting two bytes into the cluster, behind
+    a junk prefix, which hides the whole directory from a normal
+    reader.  Detect that by the '.' and '..' entries lining up at
+    offset 2 instead of offset 0.
+    """
+    if (
+        len(dir_data) >= 66
+        and not _is_dot_entry(dir_data[0:32], b".")
+        and _is_dot_entry(dir_data[2:34], b".")
+        and _is_dot_entry(dir_data[34:66], b"..")
+    ):
+        return dir_data[2:]
+    return dir_data
 
 
 def _sanitize(name: str) -> str:

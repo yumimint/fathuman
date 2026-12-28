@@ -13,7 +13,10 @@ converts a DIM (or XDF) disk image into a ZIP archive. It preserves
 the directory structure (including empty directories), converts
 Shift_JIS file names to UTF-8 — including TwentyOne 18.3-character
 names — and keeps file timestamps. Deleted files are skipped;
-hidden and system files are included.
+hidden and system files are included. Both DOS-style and
+Human68k-style (big-endian) boot sector BPBs are understood, so
+1.44 MB (2HS) images work too, as do disks with cyclic directory
+links or directory entries shifted by two bytes.
 
 Usage (Python / uv)
 -------------------

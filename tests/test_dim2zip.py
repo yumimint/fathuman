@@ -300,6 +300,79 @@ class Dim2ZipTest(unittest.TestCase):
                 main(["--list", "--skip-errors", str(bad)]), 1
             )
 
+    def test_human68k_big_endian_bpb(self):
+        # 1440-sector (9 sectors/track) image with a Human68k BPB:
+        # big-endian words at offset 18, FAT area of 3 sectors.
+        b = ImageBuilder(fat_count=1, total_sectors=1440, fat_size=3)
+        data = b"2hs data"
+        cluster = b.alloc(data)
+        b.root = [dir_entry(b"FILE", b"TXT", cluster=cluster, size=len(data))]
+        image = bytearray(b.build())
+        image[0] = 0x60
+        image[2:18] = b"\x1e\x39SCFMT IPL v1.02"[:16]
+        struct.pack_into(">H", image, 18, 1024)
+        image[20] = 1
+        image[21] = 3  # FAT size in sectors
+        struct.pack_into(">H", image, 22, 1)
+        struct.pack_into(">H", image, 24, 192)
+        struct.pack_into(">H", image, 26, 1440)
+        image[28] = 0xFB
+        image[29] = 1  # FAT count
+        count, archive = self.convert_to_zip(dim_wrap(bytes(image)))
+        self.assertEqual(count, 1)
+        self.assertEqual(archive.read("FILE.TXT"), data)
+
+    def test_cyclic_directory(self):
+        b = ImageBuilder()
+        inner = b"goal"
+        inner_cluster = b.alloc(inner)
+        # The subdirectory entry points at its own cluster; the
+        # cluster number is known before allocating the directory
+        # because alloc() hands out clusters in order.
+        sub_cluster = b.next_cluster
+        sub_entries = [
+            dir_entry(b".", attr=0x10, cluster=sub_cluster),
+            dir_entry(b"..", attr=0x10),
+            dir_entry(b"LOOP", attr=0x10, cluster=sub_cluster),
+            dir_entry(b"GOAL", b"TXT", cluster=inner_cluster, size=len(inner)),
+        ]
+        assert b.alloc(b"".join(sub_entries)) == sub_cluster
+        b.root = [dir_entry(b"MAZE", attr=0x10, cluster=sub_cluster)]
+        count, archive = self.convert_to_zip(dim_wrap(b.build()))
+        self.assertEqual(count, 1)
+        self.assertIn("MAZE/LOOP/", archive.namelist())
+        self.assertEqual(archive.read("MAZE/GOAL.TXT"), inner)
+
+    def test_shifted_directory_entries(self):
+        b = ImageBuilder()
+        inner = b"hidden"
+        inner_cluster = b.alloc(inner)
+        sub_cluster = b.next_cluster
+        sub_entries = [
+            dir_entry(b".", attr=0x10, cluster=sub_cluster),
+            dir_entry(b"..", attr=0x10),
+            dir_entry(b"SECRET", b"TXT", cluster=inner_cluster, size=len(inner)),
+        ]
+        # Entries shifted two bytes into the cluster, behind junk.
+        assert b.alloc(b"\r\n" + b"".join(sub_entries)) == sub_cluster
+        b.root = [dir_entry(b"ONION", attr=0x10, cluster=sub_cluster)]
+        count, archive = self.convert_to_zip(dim_wrap(b.build()))
+        self.assertEqual(count, 1)
+        self.assertEqual(archive.read("ONION/SECRET.TXT"), inner)
+
+    def test_junk_entries_skipped(self):
+        b = ImageBuilder()
+        data = b"good"
+        cluster = b.alloc(data)
+        junk = bytearray(dir_entry(b"BAD", b"TXT", cluster=0, size=1 << 24))
+        b.root = [
+            bytes(junk),
+            dir_entry(b"GOOD", b"TXT", cluster=cluster, size=len(data)),
+        ]
+        count, archive = self.convert_to_zip(dim_wrap(b.build()))
+        self.assertEqual(count, 1)
+        self.assertEqual(archive.namelist(), ["GOOD.TXT"])
+
     def test_invalid_image(self):
         with self.assertRaises(ImageError):
             FatImage(b"\x00" * 4096)
